@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>3Dランナー＆コインゲーム</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background-color: #111827;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100dvh;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      max-width: 600px;
+      background: linear-gradient(to bottom, #0f172a 0%, #1e293b 45%, #334155 100%);
+    }
+    #ui {
+      position: absolute;
+      top: env(safe-area-inset-top, 20px);
+      left: 50%;
+      transform: translateX(-50%);
+      width: 90%;
+      max-width: 560px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 20px;
+      font-weight: bold;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+      pointer-events: none;
+      padding-top: 10px;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.8);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      padding: 20px;
+    }
+    h1 {
+      font-size: 28px;
+      margin-bottom: 12px;
+      color: #38bdf8;
+    }
+    p {
+      font-size: 15px;
+      color: #cbd5e1;
+      margin-bottom: 24px;
+      line-height: 1.6;
+    }
+    button {
+      background: #38bdf8;
+      color: #0f172a;
+      border: none;
+      padding: 14px 36px;
+      font-size: 18px;
+      font-weight: bold;
+      border-radius: 999px;
+      cursor: pointer;
+      box-shadow: 0 4px 15px rgba(56, 189, 248, 0.4);
+    }
+    button:active {
+      transform: scale(0.96);
+    }
+  </style>
+</head>
+<body>
+
+  <div id="ui">
+    <div>SCORE: <span id="score">0</span></div>
+    <div>COINS: <span id="coins">0</span></div>
+  </div>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <div id="overlay">
+    <h1 id="title">3D DODGE & COIN</h1>
+    <p id="desc">左右スワイプ または ← → キーで移動<br>赤い障害物をよけて黄色いコインを集めよう！</p>
+    <button id="startBtn">スタート</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const coinsEl = document.getElementById('coins');
+    const overlay = document.getElementById('overlay');
+    const titleEl = document.getElementById('title');
+    const descEl = document.getElementById('desc');
+    const startBtn = document.getElementById('startBtn');
+
+    let width, height, horizonY;
+    function resize() {
+      width = canvas.width = Math.min(window.innerWidth, 600);
+      height = canvas.height = window.innerHeight;
+      horizonY = height * 0.42;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // ゲーム状態
+    let isPlaying = false;
+    let score = 0;
+    let coins = 0;
+    let speed = 0.012;
+    let playerLane = 0; // -1: 左, 0: 中央, 1: 右
+    let currentPlayerX = 0;
+    let items = [];
+    let spawnTimer = 0;
+
+    // 3D投影計算
+    function project(lane, z) {
+      // z: 0(奥) -> 1(手前)
+      const scale = Math.pow(z, 1.8);
+      const y = horizonY + (height - horizonY) * scale;
+      const roadHalfWidth = (width * 0.45) * scale + (width * 0.05) * (1 - scale);
+      const x = (width / 2) + lane * (roadHalfWidth * 0.65);
+      return { x, y, scale };
+    }
+
+    function resetGame() {
+      score = 0;
+      coins = 0;
+      speed = 0.012;
+      playerLane = 0;
+      currentPlayerX = 0;
+      items = [];
+      spawnTimer = 0;
+      scoreEl.textContent = '0';
+      coinsEl.textContent = '0';
+      isPlaying = true;
+      overlay.style.display = 'none';
+      requestAnimationFrame(loop);
+    }
+
+    function gameOver() {
+      isPlaying = false;
+      titleEl.textContent = 'GAME OVER';
+      descEl.innerHTML = `スコア: ${Math.floor(score)} / コイン: ${coins}枚<br>もう一度挑戦しますか？`;
+      startBtn.textContent = 'リトライ';
+      overlay.style.display = 'flex';
+    }
+
+    function spawnItem() {
+      const lanes = [-1, 0, 1];
+      const lane = lanes[Math.floor(Math.random() * lanes.length)];
+      const isCoin = Math.random() < 0.45; // 45%の確率でコイン
+      items.push({
+        lane: lane,
+        z: 0.02,
+        type: isCoin ? 'coin' : 'obstacle',
+        collected: false
+      });
+    }
+
+    function update() {
+      score += 0.2;
+      speed += 0.000003;
+      scoreEl.textContent = Math.floor(score);
+
+      // プレイヤーの滑らかな移動
+      currentPlayerX += (playerLane - currentPlayerX) * 0.25;
+
+      // アイテム生成
+      spawnTimer += speed;
+      if (spawnTimer > 0.45) {
+        spawnItem();
+        spawnTimer = 0;
+      }
+
+      // アイテム移動と当たり判定
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        item.z += speed;
+
+        // 当たり判定ゾーン (zが0.84〜0.94の間)
+        if (!item.collected && item.z > 0.84 && item.z < 0.94) {
+          if (Math.abs(item.lane - currentPlayerX) < 0.45) {
+            if (item.type === 'coin') {
+              item.collected = true;
+              coins++;
+              score += 50;
+              coinsEl.textContent = coins;
+            } else {
+              gameOver();
+              return;
+            }
+          }
+        }
+
+        if (item.z > 1.1) {
+          items.splice(i, 1);
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, width, height);
+
+      // 道路の描画
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(width * 0.45, horizonY);
+      ctx.lineTo(width * 0.55, horizonY);
+      ctx.lineTo(width * 0.95, height);
+      ctx.lineTo(width * 0.05, height);
+      ctx.closePath();
+      ctx.fill();
+
+      // レーン区切り線
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.lineWidth = 2;
+      [-0.5, 0.5].forEach(lineLane => {
+        const top = project(lineLane, 0);
+        const bottom = project(lineLane, 1);
+        ctx.beginPath();
+        ctx.moveTo(top.x, top.y);
+        ctx.lineTo(bottom.x, bottom.y);
+        ctx.stroke();
+      });
+
+      // 奥から手前へソートして描画
+      items.sort((a, b) => a.z - b.z);
+
+      items.forEach(item => {
+        if (item.collected) return;
+        const pos = project(item.lane, item.z);
+        const size = 55 * pos.scale;
+
+        if (item.type === 'obstacle') {
+          // 障害物（赤い立体ブロック風）
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(pos.x - size / 2, pos.y - size, size, size);
+          ctx.fillStyle = '#f87171';
+          ctx.fillRect(pos.x - size / 2, pos.y - size, size, size * 0.25);
+        } else {
+          // コイン（黄色い円）
+          ctx.fillStyle = '#facc15';
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y - size * 0.5, size * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 3 * pos.scale;
+          ctx.stroke();
+        }
+      });
+
+      // プレイヤー描画（青い自機）
+      const pPos = project(currentPlayerX, 0.89);
+      const pSize = 52 * pPos.scale;
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(pPos.x, pPos.y - pSize);
+      ctx.lineTo(pPos.x + pSize * 0.6, pPos.y);
+      ctx.lineTo(pPos.x - pSize * 0.6, pPos.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function loop() {
+      if (!isPlaying) return;
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // キーボード操作
+    window.addEventListener('keydown', (e) => {
+      if (!isPlaying) return;
+      if (e.key === 'ArrowLeft' || e.key === 'a') {
+        playerLane = Math.max(-1, playerLane - 1);
+      } else if (e.key === 'ArrowRight' || e.key === 'd') {
+        playerLane = Math.min(1, playerLane + 1);
+      }
+    });
+
+    // スマホ用スワイプ操作
+    let touchStartX = 0;
+    window.addEventListener('touchstart', (e) => {
+      touchStartX = e.touches[0].clientX;
+    }, { passive: true });
+
+    window.addEventListener('touchend', (e) => {
+      if (!isPlaying) return;
+      const touchEndX = e.changedTouches[0].clientX;
+      const diff = touchEndX - touchStartX;
+      if (Math.abs(diff) > 30) {
+        if (diff > 0) {
+          playerLane = Math.min(1, playerLane + 1);
+        } else {
+          playerLane = Math.max(-1, playerLane - 1);
+        }
+      }
+    }, { passive: true });
+
+    startBtn.addEventListener('click', resetGame);
+    draw();
+  </script>
+</body>
+</html>
